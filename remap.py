@@ -27,8 +27,7 @@ def remap(video, alignment, voice_dir, output):
     pieces = []
     filters = []
     audio_labels = []
-    background = Path(alignment).parent.parent / "asr/background.wav"
-    inputs = ["-i", str(video), "-i", str(background)]
+    inputs = ["-i", str(video)]
 
     shift = 0.0
     cursor = 0.0
@@ -80,42 +79,7 @@ def remap(video, alignment, voice_dir, output):
         # 加入新配音，不对新配音变速
         inputs.extend(["-i", str(wav)])
         audio_part(len(inputs)//2-1, 0, T)
-                # 背景音轨采用与视频相同的变速倍率
-        speed = (end - start) / T
-        rate = speed
-        tempo = []
 
-        while rate < 0.5:
-            tempo.append("atempo=0.5")
-            rate /= 0.5
-
-        while rate > 2:
-            tempo.append("atempo=2")
-            rate /= 2
-
-        tempo.append(f"atempo={rate}")
-
-        bg = f"bg{line['line_id']}"
-        mix = f"mix{line['line_id']}"
-
-        filters.append(
-            f"[1:a]atrim=start={start}:end={end},"
-            "asetpts=PTS-STARTPTS,"
-            "aresample=48000,aformat=channel_layouts=stereo,"
-            + ",".join(tempo) +
-            f",volume=1.0,apad,atrim=duration={T},"
-            f"asetpts=N/SR/TB[{bg}]"
-        )
-
-        voice_label = audio_labels.pop()
-
-        filters.append(
-            f"{voice_label}[{bg}]"
-            "amix=inputs=2:duration=first:normalize=0,"
-            f"alimiter=limit=0.95:latency=1[{mix}]"
-        )
-
-        audio_labels.append(f"[{mix}]")
         shift += T - (end-start)
         cursor = end
 

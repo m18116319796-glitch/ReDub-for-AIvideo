@@ -143,58 +143,32 @@ def refine_timestamps(result, dialogue, sr=16000, gap_ms=300,
         return corrected
 
     for item in result:
-        sentences = [
-            s for s in item.get("sentence_info", [])
-            if s.get("timestamp") and s.get("text", "").strip()
-        ]
-
-        original = [
-            [list(map(int, t)) for t in s["timestamp"]]
-            for s in sentences
-        ]
-
-        kept = []
-        all_new = []
-
+        sentences = [s for s in item.get('sentence_info', []) if s.get('timestamp')]
+        if not sentences:
+            continue
+        original = [[list(map(int, t)) for t in s['timestamp']] for s in sentences]
+        all_raw, all_new = [], []
         for k, (sentence, raw) in enumerate(zip(sentences, original)):
+            # Midpoints between original sentences prevent borrowing a neighbor's speech.
             lower = max(0, (original[k-1][-1][1]+raw[0][0])//2) if k else 0
             upper = min(audio_ms, (raw[-1][1]+original[k+1][0][0])//2) if k+1 < len(original) else audio_ms
-
-            # 检查整个句子是否存在有效人声
-            a = max(lower, min(sentence["start"], raw[0][0]))
-            b = min(upper, max(sentence["end"], raw[-1][1]))
-
-            if activity_count(a, b) < 2:
-                print(f"[RMS] Deleted silent sentence: {sentence['text']}")
-                continue
-
             stamps = correct_sentence(raw, lower, upper)
-
-            # 消除负时间戳
-            stamps = [
-                [max(0, a), min(audio_ms, b)]
-                for a, b in stamps
-            ]
-
-            if any(a >= b for a, b in stamps):
-                raise ValueError("Invalid corrected timestamps")
-
-            sentence["raw_start"] = sentence["start"]
-            sentence["raw_end"] = sentence["end"]
-            sentence["raw_timestamp"] = raw
-            sentence["timestamp"] = stamps
-            sentence["start"] = stamps[0][0]
-            sentence["end"] = stamps[-1][1]
-
-            kept.append(sentence)
+            sentence['raw_start'] = sentence.get('start')
+            sentence['raw_end'] = sentence.get('end')
+            sentence['raw_timestamp'] = raw
+            sentence['timestamp'] = stamps
+            sentence['start'], sentence['end'] = stamps[0][0], stamps[-1][1]
+            all_raw.extend(raw)
             all_new.extend(stamps)
-
-        # 同步重构全局 JSON
-        item["raw_timestamp"] = item.get("timestamp", [])
-        item["raw_text"] = item.get("text", "")
-        item["sentence_info"] = kept
-        item["timestamp"] = all_new
-        item["text"] = " ".join(s["text"] for s in kept)
+        if item.get('timestamp'):
+            item['raw_timestamp'] = [list(t) for t in item['timestamp']]
+            if item['raw_timestamp'] == all_raw:
+                item['timestamp'] = all_new
+            else:
+                mapping = {tuple(a): b for a, b in zip(all_raw, all_new)}
+                item['timestamp'] = [list(mapping.get(tuple(t), t))
+                                     for t in item['raw_timestamp']]
+                print("[RMS] NOTE: top-level timestamps matched by original pair")
     return result
 
 
@@ -232,19 +206,6 @@ def analyse(video, output_dir):
 
     del tiger
     torch.cuda.empty_cache()
-    # 原始音频减去分离后的人声
-    original = audio.flatten()
-    speech = dialogue.flatten()
-
-    n = min(len(original), len(speech))
-    background = original.clone()
-    background[:n] -= speech[:n]
-
-    torchaudio.save(
-        str(output_dir / "background.wav"),
-        background.reshape(1, -1),
-        44100
-    )
 
     # 重采样至 FunASR 所需的 16 kHz
     dialogue = torchaudio.functional.resample(
