@@ -4,6 +4,10 @@ import os
 import json
 import zipfile
 import subprocess
+import shutil
+import tempfile
+import numpy as np
+import soundfile as sf
 import socket
 import time
 import requests
@@ -72,6 +76,57 @@ fi
     )
 
 
+def trim_silence(wav, target_duration=None):
+    """Trim both safe edges. The legacy target_duration argument is ignored."""
+    wav = Path(wav)
+    audio, sr = sf.read(wav, dtype="float32", always_2d=True)
+    if not len(audio):
+        raise ValueError(f"Empty audio: {wav}")
+
+    if not np.isfinite(audio).all():
+        raise ValueError(f"Non-finite samples: {wav}")
+
+    frame = max(1, round(sr * 0.01))
+    power = np.mean(audio.astype(np.float64)**2, axis=1)
+    offsets = np.arange(0, len(audio), frame)
+    lengths = np.minimum(frame, len(audio) - offsets)
+    rms = np.sqrt(np.add.reduceat(power, offsets) / lengths)
+    threshold = max(1e-4, float(rms.max()) * 0.05)
+    active = rms >= threshold
+
+    # Require two adjacent active windows to reject isolated clicks.
+    pairs = np.flatnonzero(active[:-1] & active[1:])
+    if not len(pairs):
+        raise ValueError(f"No reliable speech energy: {wav}")
+
+    pad = round(sr * 0.03)
+    start = max(0, int(offsets[pairs[0]]) - pad)
+    end = min(len(audio), int(offsets[pairs[-1]+1] + frame) + pad)
+
+    print(f"[Trim] {wav.name}: {len(audio)/sr:.3f}s -> {(end-start)/sr:.3f}s "
+          f"(head={start/sr:.3f}s, tail={(len(audio)-end)/sr:.3f}s)")
+
+    # Preserve the original in a subdirectory excluded from the WAV glob.
+    backup = wav.parent / "raw" / wav.name
+    backup.parent.mkdir(exist_ok=True)
+    if not backup.exists():
+        shutil.copy2(wav, backup)
+
+    if start == 0 and end == len(audio):
+        return
+
+    # Preserve the original sample rate, channel count and PCM subtype.
+    subtype = sf.info(wav).subtype
+    with tempfile.NamedTemporaryFile(dir=wav.parent, suffix=".tmp", delete=False) as f:
+        temp = Path(f.name)
+    try:
+        sf.write(temp, audio[start:end], sr, format="WAV", subtype=subtype)
+        temp.replace(wav)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+
 def ask(json_path, output_dir=ROOT / "voice"):
     plan = json.loads(
         Path(json_path).read_text(encoding="utf-8")
@@ -79,6 +134,12 @@ def ask(json_path, output_dir=ROOT / "voice"):
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    for line in plan:
+        line.setdefault("lang", "ZH")
+        duration = (float(line["end"]) - float(line["start"])) / 1000
+        if not np.isfinite(duration) or duration <= 0:
+            raise ValueError(f"Invalid dialogue duration: line {line['line_id']}")
 
     # 自动建立连接并检查远程服务
     ensure_connection()
@@ -104,14 +165,27 @@ def ask(json_path, output_dir=ROOT / "voice"):
         for line in plan
     }
 
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        if set(archive.namelist()) != expected:
-            raise ValueError("Unexpected audio files")
+    # Stage and trim the whole batch before publishing any returned clip.
+    with tempfile.TemporaryDirectory(dir=output_dir) as temp_dir:
+        staged = Path(temp_dir)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            if sorted(archive.namelist()) != sorted(expected) or len(expected) != len(plan):
+                raise ValueError("Unexpected audio files")
+            for name in sorted(expected):
+                path = staged / name
+                path.write_bytes(archive.read(name))
+                trim_silence(path)
 
         for name in sorted(expected):
-            path = output_dir / name
-            path.write_bytes(archive.read(name))
-            print("[Saved]", path)
+            raw = staged / "raw" / name
+            backup = output_dir / "raw" / name
+            if raw.exists():
+                backup.parent.mkdir(exist_ok=True)
+                raw.replace(backup)
+            else:
+                backup.unlink(missing_ok=True)
+            (staged / name).replace(output_dir / name)
+            print("[Saved]", output_dir / name)
 
     print("[TTS] Completed")
 

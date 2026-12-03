@@ -10,10 +10,10 @@ from datetime import datetime
 ROOT = Path(__file__).resolve().parent
 
 
-def main(video, director):
+def main(video, prompt, lang="ZH"):
 
     video = Path(video).resolve()
-    director = Path(director).resolve()
+    prompt = Path(prompt).resolve()
 
     # 创建独立任务目录
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -23,7 +23,7 @@ def main(video, director):
 
     for name in [
         "input", "asr", "plan",
-        "voice", "analyzed_voice", "align"
+        "voice"
     ]:
         (run / name).mkdir(parents=True, exist_ok=True)
 
@@ -31,16 +31,14 @@ def main(video, director):
 
     # 归档原始输入
     video = Path(shutil.copy2(video, run / "input" / video.name))
-    director = Path(shutil.copy2(
-        director, run / "input/director.json"
+    prompt = Path(shutil.copy2(
+        prompt, run / "input/prompt.txt"
     ))
 
     # 定义中间文件路径
     dialogue = run / "asr/dialogue.json"
     plan = run / "plan/dub_plan.json"
     voice = run / "voice"
-    new_dialogue = run / "analyzed_voice/dialogue.json"
-    alignment = run / "align/alignment.json"
     final = run / "final.mp4"
 
     # 统一执行子程序，同时记录日志
@@ -78,7 +76,7 @@ def main(video, director):
     execute("analyse.py", video, run / "asr")
 
     # 2. 配音 Agent
-    execute("agent.py", director, dialogue, plan)
+    execute("agent.py", prompt, dialogue, plan, lang)
 
     # 检查当前版本是否满足逐句对应条件
     jobs = json.loads(plan.read_text(encoding="utf-8"))
@@ -113,14 +111,8 @@ def main(video, director):
     # 3. 请求远程配音
     execute("ask.py", plan, voice)
 
-    # 4. 新配音字级时间戳提取
-    execute("analyse_voice.py", voice, run / "analyzed_voice")
-
-    # 5. 新旧对白时间对齐
-    execute("align.py", plan, new_dialogue, alignment)
-
-    # 6. 时间重映射与视频合成
-    execute("remap.py", video, alignment, voice, final)
+    # 4. 按配音计划中的原片时间窗合成
+    execute("remap.py", video, plan, voice, final)
 
     print("\n===== ReDub Completed =====")
     print("Task directory:", run)
@@ -130,8 +122,8 @@ def main(video, director):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: main.py VIDEO DIRECTOR_JSON")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("Usage: main.py VIDEO PROMPT_TXT [LANG]")
 
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:])
 

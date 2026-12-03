@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torchaudio
+import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "TIGER"))
@@ -216,7 +217,7 @@ def analyse(video, output_dir):
         np.frombuffer(raw, dtype=np.float32).copy()
     ).reshape(1, 1, -1)
 
-    # 2. TIGER：仅提取对白
+    # 2. TIGER：分离对白、环境音效和背景音乐
     print("[2/3] TIGER")
 
     tiger = TIGERDNR.from_pretrained(
@@ -230,9 +231,22 @@ def analyse(video, output_dir):
             tiger.dialog, audio.to(DEVICE)
         )[2].cpu()
 
+        background = tiger.wav_chunk_inference(
+            tiger.music, audio.to(DEVICE)
+        )[0].cpu()
+
     del tiger
     torch.cuda.empty_cache()
 
+    # 直接使用 TIGER 的音效与音乐，避免原音频减法残留。
+    # 浮点 WAV 避免两轨叠加时在保存阶段削波。
+    sf.write(
+        str(output_dir / "background.wav"),
+        background.flatten().numpy(),
+        44100,
+        subtype="FLOAT"
+    )
+    sf.write(str(output_dir / "dialogue.wav"), dialogue.flatten().numpy(), 44100, subtype="FLOAT")
     # 重采样至 FunASR 所需的 16 kHz
     dialogue = torchaudio.functional.resample(
         dialogue, 44100, 16000
